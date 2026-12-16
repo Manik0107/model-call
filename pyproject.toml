@@ -1,0 +1,13 @@
+[project]
+name = "model-call"
+version = "0.1.0"
+description = "A local HTTP API that answers with the Claude Code CLI"
+requires-python = ">=3.12"
+dependencies = ["fastapi", "uvicorn"]
+
+[dependency-groups]
+dev = ["anthropic", "httpx", "openai", "pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
