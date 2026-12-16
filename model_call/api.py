@@ -8,7 +8,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from fastapi import Body, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import runner
 from .runner import ClaudeError, Result
 from .slots import Busy, Slots
+from .tools import reply_format
 
 Items = AsyncIterator[str | Result]
 MODELS = ("haiku", "sonnet", "opus", "fable")  # aliases the CLI resolves to the latest version of each
@@ -70,13 +71,16 @@ class Chat(BaseModel):
     system: str | list[dict[str, Any]] | None = None  # Anthropic only
     stream: bool = False
 
-    def refuse_unsupported(self) -> None:
-        extra = self.model_extra or {}
-        for name in ("tools", "functions"):
-            if extra.get(name):
-                raise ClaudeError(400, f"'{name}' is not supported by model-call")
-        wants_format = ((extra.get("response_format") or {}).get("type", "text") != "text"
-                        or (extra.get("output_config") or {}).get("format"))
+    def extra(self, name: str) -> Any:
+        return (self.model_extra or {}).get(name)
+
+    def refuse(self, name: str) -> None:
+        if self.extra(name):
+            raise ClaudeError(400, f"'{name}' is not supported on this endpoint")
+
+    def refuse_structured_output(self) -> None:
+        wants_format = ((self.extra("response_format") or {}).get("type", "text") != "text"
+                        or (self.extra("output_config") or {}).get("format"))
         if wants_format:
             raise ClaudeError(400, "structured output is not supported by model-call; ask for JSON in the prompt")
 
@@ -84,15 +88,26 @@ class Chat(BaseModel):
 def plain_text(content: str | list[dict[str, Any]] | None) -> str:
     if content is None or isinstance(content, str):
         return content or ""
-    for block in content:
-        if block.get("type") != "text" or not isinstance(block.get("text"), str):
-            raise ClaudeError(400, f"only text content is supported, got '{block.get('type')}'")
-    return "\n".join(block["text"] for block in content)
+    return "\n".join(block_text(block) for block in content)
+
+
+def block_text(block: dict[str, Any]) -> str:
+    kind = block.get("type")
+    if kind == "text" and isinstance(block.get("text"), str):
+        return block["text"]
+    if kind == "tool_use":
+        call = {name: block.get(name) for name in ("id", "name", "input")}
+        return f"<tool_call>{json.dumps(call, ensure_ascii=False)}</tool_call>"
+    if kind == "tool_result":
+        failed = ' error="true"' if block.get("is_error") else ""
+        return f'<tool_result id="{block.get("tool_use_id")}"{failed}>\n{plain_text(block.get("content"))}\n</tool_result>'
+    raise ClaudeError(400, f"'{kind}' content is not supported")
 
 
 def to_prompt(chat: Chat) -> tuple[str, str]:
     """Flatten a chat into (prompt, system): `claude -p` takes one prompt, so history becomes a transcript."""
-    chat.refuse_unsupported()
+    chat.refuse("functions")
+    chat.refuse_structured_output()
     system, turns = [plain_text(chat.system)], []
     for message in chat.messages:
         text = plain_text(message.content)
@@ -114,11 +129,26 @@ def to_prompt(chat: Chat) -> tuple[str, str]:
     return prompt, "\n\n".join(s for s in system if s)
 
 
+def anthropic_content(result: Result) -> list[dict]:
+    if result.data is None:
+        return [{"type": "text", "text": result.text}]
+    calls = [{"type": "tool_use", "id": f"toolu_{uuid.uuid4().hex}", "name": call["name"], "input": call["input"]}
+             for call in result.data["tool_calls"]]
+    text = result.data["text"]
+    return ([{"type": "text", "text": text}] if text or not calls else []) + calls
+
+
+def anthropic_stop(result: Result) -> str:
+    if result.data is None:
+        return result.stop_reason
+    return "tool_use" if result.data["tool_calls"] else "end_turn"
+
+
 def anthropic_message(model: str, result: Result | None = None) -> dict:
     """A full message, or the empty one that opens a stream when there is no result yet."""
     return {"id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant", "model": model,
-            "content": [{"type": "text", "text": result.text}] if result else [],
-            "stop_reason": result.stop_reason if result else None, "stop_sequence": None,
+            "content": anthropic_content(result) if result else [],
+            "stop_reason": anthropic_stop(result) if result else None, "stop_sequence": None,
             "usage": result.usage if result else {"input_tokens": 0, "output_tokens": 0}}
 
 
@@ -126,17 +156,38 @@ async def anthropic_events(items: Items, model: str) -> AsyncIterator[str]:
     def sse(data: dict) -> str:
         return f"event: {data['type']}\ndata: {json.dumps(data)}\n\n"
 
+    def start(index: int, block: dict) -> str:
+        return sse({"type": "content_block_start", "index": index, "content_block": block})
+
+    def delta(index: int, change: dict) -> str:
+        return sse({"type": "content_block_delta", "index": index, "delta": change})
+
+    def stop(index: int) -> str:
+        return sse({"type": "content_block_stop", "index": index})
+
     async with aclosing(items):
         yield sse({"type": "message_start", "message": anthropic_message(model)})
-        yield sse({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
+        streamed = False  # whether text has already gone out in block 0
         try:
             async for item in items:
                 if isinstance(item, str):
-                    yield sse({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": item}})
+                    if not streamed:
+                        yield start(0, {"type": "text", "text": ""})
+                        streamed = True
+                    yield delta(0, {"type": "text_delta", "text": item})
                 else:
-                    yield sse({"type": "content_block_stop", "index": 0})
+                    if streamed:
+                        yield stop(0)
+                    for index, block in enumerate([] if streamed else anthropic_content(item)):
+                        if block["type"] == "text":
+                            yield start(index, {"type": "text", "text": ""})
+                            yield delta(index, {"type": "text_delta", "text": block["text"]})
+                        else:
+                            yield start(index, block | {"input": {}})
+                            yield delta(index, {"type": "input_json_delta", "partial_json": json.dumps(block["input"])})
+                        yield stop(index)
                     yield sse({"type": "message_delta", "usage": item.usage,
-                               "delta": {"stop_reason": item.stop_reason, "stop_sequence": None}})
+                               "delta": {"stop_reason": anthropic_stop(item), "stop_sequence": None}})
                     yield sse({"type": "message_stop"})
         except ClaudeError as e:
             yield sse(error_body(e.message))
@@ -230,9 +281,9 @@ def create_app(settings: Settings) -> FastAPI:
         if not secrets.compare_digest(sent.encode(), settings.api_key.encode()):
             raise ClaudeError(401, "missing or wrong API key")
 
-    def ask(prompt: str, system: str | None, model: str, effort: str | None = None) -> Items:
-        return runner.run(prompt, system, model, effort,
-                          slots=slots, binary=settings.binary, timeout=settings.timeout)
+    def ask(prompt: str, system: str | None, model: str, effort: str | None = None, schema: dict | None = None) -> Items:
+        return runner.run(prompt, system, model, effort, schema=schema, slots=slots,
+ binary=settings.binary, timeout=settings.timeout)
 
     @app.exception_handler(ClaudeError)
     async def claude_error(_: Request, e: ClaudeError) -> JSONResponse:
@@ -265,7 +316,15 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.post("/v1/messages", dependencies=[Depends(check_key)])
     async def messages(body: Annotated[Chat, CHAT_EXAMPLES]):
-        items = ask(*to_prompt(body), body.model)
+        prompt, system = to_prompt(body)
+        effort = (body.extra("output_config") or {}).get("effort")
+        if effort not in (None, *get_args(Effort)):
+            raise ClaudeError(400, f"effort must be one of {', '.join(get_args(Effort))}")
+        schema = None
+        if wanted := reply_format(body.extra("tools") or [], body.extra("tool_choice") or {}):
+            instructions, schema = wanted
+            system = f"{system or runner.DEFAULT_SYSTEM}\n\n{instructions}"
+        items = ask(prompt, system, body.model, effort, schema)
         if body.stream:
             return StreamingResponse(anthropic_events(await after_first(items), body.model),
                                      media_type="text/event-stream")
@@ -274,9 +333,10 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.post("/v1/chat/completions", dependencies=[Depends(check_key)])
     async def chat_completions(body: Annotated[Chat, CHAT_EXAMPLES]):
+        body.refuse("tools")
         items = ask(*to_prompt(body), body.model)
         if body.stream:
-            with_usage = bool(((body.model_extra or {}).get("stream_options") or {}).get("include_usage"))
+            with_usage = bool((body.extra("stream_options") or {}).get("include_usage"))
             return StreamingResponse(openai_events(await after_first(items), body.model, with_usage),
                                      media_type="text/event-stream")
         result = await final(items)

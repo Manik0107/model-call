@@ -121,7 +121,63 @@ def test_history_becomes_a_transcript(client):
     assert prompt.index("<user>\none") < prompt.index("<assistant>\ntwo") < prompt.index("<user>\nthree")
 
 
-@pytest.mark.parametrize("extra", [{"tools": [{"name": "t"}]}, {"response_format": {"type": "json_object"}},
+WEATHER = {"name": "get_weather", "description": "Weather now", "input_schema": {"type": "object"}}
+ASK = {"role": "user", "content": "weather?"}
+
+
+def schema_sent(body):
+    argv = json.loads(next(b["text"] for b in body["content"] if b["type"] == "text"))["argv"]
+    return json.loads(argv[argv.index("--json-schema") + 1])["properties"]["tool_calls"]
+
+
+def test_tool_call(client):
+    body = chat(client, "/v1/messages", [ASK], tools=[WEATHER], output_config={"effort": "high"}).json()
+    seen, call = json.loads(body["content"][0]["text"]), body["content"][1]
+    assert body["stop_reason"] == "tool_use"
+    assert (call["type"], call["name"], call["input"]) == ("tool_use", "get_weather", {"city": "Singapore"})
+    assert "Weather now" in seen["system"] and seen["argv"][seen["argv"].index("--effort") + 1] == "high"
+
+
+def test_tool_result_goes_back_to_claude(client):
+    call = {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {"city": "Singapore"}}
+    result = {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": True, "content": [{"type": "text", "text": "offline"}]}
+    messages = [ASK, {"role": "assistant", "content": [call]}, {"role": "user", "content": [result]}]
+    body = chat(client, "/v1/messages", messages, tools=[WEATHER]).json()
+    prompt = json.loads(body["content"][0]["text"])["prompt"]
+    assert body["stop_reason"] == "end_turn" and len(body["content"]) == 1
+    assert '"name": "get_weather"' in prompt and '<tool_result id="toolu_1" error="true">\noffline' in prompt
+
+
+def test_tool_choice(client):
+    def sent(**choice):
+        return chat(client, "/v1/messages", [ASK], tools=[WEATHER, {**WEATHER, "name": "other"}], tool_choice=choice)
+
+    assert "minItems" not in schema_sent(sent(type="auto").json())
+    assert schema_sent(sent(type="any", disable_parallel_tool_use=True).json())["maxItems"] == 1
+    forced = schema_sent(sent(type="tool", name="other").json())
+    assert forced["minItems"] == 1 and forced["items"]["properties"]["name"]["enum"] == ["other"]
+    assert [b["type"] for b in sent(type="none").json()["content"]] == ["text"]
+    assert sent(type="tool", name="missing").status_code == 400
+
+
+def test_streamed_tool_call(client):
+    events = sse(chat(client, "/v1/messages", [ASK], tools=[WEATHER], stream=True))
+    started = [e["content_block"]["type"] for e in events if e["type"] == "content_block_start"]
+    inputs = [e["delta"]["partial_json"] for e in events if e.get("delta", {}).get("type") == "input_json_delta"]
+    assert started == ["text", "tool_use"] and json.loads(inputs[0]) == {"city": "Singapore"}
+    assert events[-2]["delta"]["stop_reason"] == "tool_use" and events[-1]["type"] == "message_stop"
+
+
+def test_missing_structured_reply_is_an_error(client):
+    assert chat(client, "/v1/messages", [{"role": "user", "content": "no reply"}], tools=[WEATHER]).status_code == 502
+
+
+def test_openai_endpoint_refuses_tools(client):
+    assert chat(client, "/v1/chat/completions", [ASK], tools=[WEATHER]).status_code == 400
+
+
+@pytest.mark.parametrize("extra", [{"tools": [{"name": "t"}]}, {"output_config": {"effort": "huge"}},
+                                   {"response_format": {"type": "json_object"}},
                                    {"messages": [{"role": "user", "content": [{"type": "image"}]}]},
                                    {"messages": [{"role": "assistant", "content": "hi"}]}])
 def test_unsupported_input_is_refused(client, extra):

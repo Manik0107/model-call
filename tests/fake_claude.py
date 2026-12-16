@@ -34,6 +34,15 @@ if prompt == "fail midway":
     text("partial")
     emit(type="result", is_error=True, api_error_status=529, result="overloaded")
     sys.exit(1)
+if "--json-schema" in sys.argv:
+    schema = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])
+    seen = json.dumps({"prompt": prompt, "system": Path("system.txt").read_text(), "argv": sys.argv[1:]})
+    name = schema["properties"]["tool_calls"]["items"]["properties"]["name"]["enum"][0]
+    calls = [] if "<tool_result" in prompt else [{"name": name, "input": {"city": "Singapore"}}]
+    text("not part of the reply")
+    emit(type="result", is_error=False, result="", stop_reason="tool_use", usage={"output_tokens": 7},
+         structured_output=None if prompt == "no reply" else {"text": seen, "tool_calls": calls})
+    sys.exit()
 if prompt == "big":
     answer = "x" * 200_000
     text(answer)

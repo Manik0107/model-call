@@ -74,6 +74,23 @@ def anthropic_stream():
     return len(times) > 3 and times[-1] - times[0] > 0.2, f"{len(times)} chunks from {times[0]:.1f}s to {times[-1]:.1f}s, {stop}"
 
 
+def anthropic_tools():
+    """The loop an agent runs: Claude asks for a tool, gets the result, then answers from it."""
+    tools = [{"name": "get_order", "description": "Look up an order by its number",
+              "input_schema": {"type": "object", "properties": {"number": {"type": "integer"}}, "required": ["number"]}}]
+    messages = [{"role": "user", "content": "What is the status of order 4821?"}]
+    options = {"model": "haiku", "max_tokens": 1000, "tools": tools, "output_config": {"effort": "low"},
+               "betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+    first = claude.beta.messages.create(messages=messages, **options)
+    calls = [b for b in first.content if b.type == "tool_use"]
+    if first.stop_reason != "tool_use" or [c.input for c in calls] != [{"number": 4821}]:
+        return False, first.content
+    messages += [{"role": "assistant", "content": first.content}, {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": calls[0].id, "content": "status: waiting at the Tuas depot"}]}]
+    last = claude.beta.messages.create(messages=messages, **options)
+    return last.stop_reason == "end_turn" and "Tuas" in last.content[0].text, last.content[0].text
+
+
 def openai_chat():
     r = gpt.chat.completions.create(model="haiku", messages=[
         {"role": "system", "content": "Always answer in French."}, {"role": "user", "content": "Say good morning."}])
@@ -93,6 +110,7 @@ for name in MODELS:
     check(f"query {name}", lambda: query(name))
 check("Anthropic SDK, history", anthropic_history)
 check("Anthropic SDK, streaming", anthropic_stream)
+check("Anthropic SDK, tools", anthropic_tools)
 check("OpenAI SDK", openai_chat)
 check("OpenAI SDK, streaming", openai_stream)
 print(f"\n{failed} failed" if failed else "\nall passed")

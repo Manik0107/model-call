@@ -34,18 +34,20 @@ class Result:
     model: str
     stop_reason: str
     usage: dict[str, int] = field(default_factory=dict)
+    data: dict | None = None  # the parsed reply when a schema was given
 
 
-def command(binary: str, model: str, effort: str | None) -> list[str]:
+def command(binary: str, model: str, effort: str | None, schema: dict | None) -> list[str]:
     argv = [binary, "-p", "--model", model, "--system-prompt-file", "system.txt",
             "--tools", "", "--safe-mode", "--strict-mcp-config", "--disable-slash-commands",
             "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-    return argv + (["--effort", effort] if effort else [])
+    return (argv + (["--effort", effort] if effort else [])
+            + (["--json-schema", json.dumps(schema)] if schema else []))
 
 
 async def run(prompt: str, system: str | None, model: str, effort: str | None, *,
-              slots: Slots, binary: str, timeout: float) -> AsyncIterator[str | Result]:
-    """Yield text chunks, then one Result. Raises ClaudeError or Busy."""
+              slots: Slots, binary: str, timeout: float, schema: dict | None = None) -> AsyncIterator[str | Result]:
+    """Yield text chunks, then one Result. With a schema, yield only the Result. Raises ClaudeError or Busy."""
     await slots.acquire()
     try:
         # Prompts go through files, not argv: argv has a size limit and other users can see it in `ps`.
@@ -54,7 +56,7 @@ async def run(prompt: str, system: str | None, model: str, effort: str | None, *
             (folder / "system.txt").write_text(system or DEFAULT_SYSTEM)
             (folder / "prompt.txt").write_text(prompt)
             # aclosing: the process must be dead before the folder goes away and the slot is released.
-            async with aclosing(_run_process(folder, command(binary, model, effort), model, timeout)) as items:
+            async with aclosing(_run_process(folder, command(binary, model, effort, schema), model, timeout)) as items:
                 async for item in items:
                     yield item
     finally:
@@ -87,13 +89,16 @@ async def _run_process(folder: Path, argv: list[str], model: str, timeout: float
             kind = event.get("type")
             if kind == "system" and event.get("subtype") == "init":
                 model = event.get("model") or model
-            elif kind == "stream_event":
+            elif kind == "stream_event" and "--json-schema" not in argv:  # with a schema, the result has it all
                 delta = event["event"].get("delta") or {}
                 if delta.get("type") == "text_delta":
                     chunks.append(delta["text"])
                     yield delta["text"]
             elif kind == "result":
-                yield _result(event, "".join(chunks), model)
+                result = _result(event, "".join(chunks), model)
+                if "--json-schema" in argv and result.data is None:
+                    raise ClaudeError(502, f"Claude stopped without a structured reply ({result.stop_reason})")
+                yield result
                 return
         await process.wait()
         detail = (folder / "stderr.txt").read_text(errors="replace").strip()[-300:]
@@ -116,4 +121,5 @@ def _result(event: dict, text: str, model: str) -> Result:
     usage = event.get("usage") or {}
     names = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
     return Result(text=text or event.get("result") or "", model=model,
-                  stop_reason=event.get("stop_reason") or "end_turn", usage={n: usage.get(n) or 0 for n in names})
+                  stop_reason=event.get("stop_reason") or "end_turn", usage={n: usage.get(n) or 0 for n in names},
+                  data=event.get("structured_output"))
