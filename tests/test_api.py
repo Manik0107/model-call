@@ -76,7 +76,7 @@ def test_query_stream(client):
 
 
 def test_cli_does_not_inherit_api_settings(client, monkeypatch):
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CALL_API_KEY"):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "MODEL_CALL_API_KEY"):
         monkeypatch.setenv(name, "x")
     assert json.loads(ask(client, prompt="hello").json()["text"])["leaked"] == []
 

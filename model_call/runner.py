@@ -15,7 +15,7 @@ from .slots import Slots
 
 DEFAULT_SYSTEM = "You are a helpful assistant."
 # An API key or base URL here would bill the API, or point the CLI back at this server in a loop.
-HIDDEN_FROM_CLI = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CALL_API_KEY"}
+HIDDEN_FROM_CLI = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "MODEL_CALL_API_KEY"}
 PASSED_THROUGH = {400, 404, 413, 429, 529}  # other upstream statuses become 502: a 401 is not the caller's fault
 MAX_LINE = 32 * 1024 * 1024  # the CLI repeats the whole answer on one line; asyncio's default limit is 64 KiB
 

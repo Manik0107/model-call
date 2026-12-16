@@ -39,13 +39,13 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         env = os.environ
-        key = env.get("CLAUDE_CALL_API_KEY", "")
+        key = env.get("MODEL_CALL_API_KEY", "")
         if not key:
-            raise SystemExit("CLAUDE_CALL_API_KEY is not set. Use ./start.sh, which creates one in .env.")
-        return cls(api_key=key, model=env.get("CLAUDE_CALL_MODEL", cls.model),
-                   binary=env.get("CLAUDE_CALL_BIN", cls.binary),
-                   parallel=int(env.get("CLAUDE_CALL_PARALLEL", cls.parallel)),
-                   timeout=float(env.get("CLAUDE_CALL_TIMEOUT", cls.timeout)))
+            raise SystemExit("MODEL_CALL_API_KEY is not set")
+        return cls(api_key=key, model=env.get("MODEL_CALL_MODEL", cls.model),
+                   binary=env.get("MODEL_CALL_BIN", cls.binary),
+                   parallel=int(env.get("MODEL_CALL_PARALLEL", cls.parallel)),
+                   timeout=float(env.get("MODEL_CALL_TIMEOUT", cls.timeout)))
 
 
 class Query(BaseModel):
@@ -273,7 +273,7 @@ def create_app(settings: Settings) -> FastAPI:
     slots = Slots(settings.parallel)
 
     # Declaring the header gives /docs its Authorize button.
-    key_header = APIKeyHeader(name="x-api-key", auto_error=False, description="CLAUDE_CALL_API_KEY from .env")
+    key_header = APIKeyHeader(name="x-api-key", auto_error=False, description="Run `model-call key` to see it")
 
     async def check_key(request: Request, header: Annotated[str | None, Depends(key_header)]) -> None:
         # Anthropic's SDK sends x-api-key, OpenAI's sends a bearer token.

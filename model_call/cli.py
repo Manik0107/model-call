@@ -1,0 +1,104 @@
+"""The `model-call` command: start the API, show its key, or send it a test request."""
+
+import argparse
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import uvicorn
+
+from .api import Settings, create_app
+
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "model-call" / "config.env"
+
+
+def load_config() -> bool:
+    """Read the config file into the environment, creating it on first use. Returns whether it was created."""
+    created = not CONFIG.exists()
+    if created:
+        lines = ["# Settings for model-call. Restart it after a change.",
+                 f"MODEL_CALL_API_KEY=mc_{secrets.token_urlsafe(32)}",
+                 "MODEL_CALL_MODEL=sonnet",
+                 "MODEL_CALL_PORT=8000"]
+        if login := os.environ.get("CLAUDE_CONFIG_DIR"):
+            lines += ["# Which Claude login to use.", f"CLAUDE_CONFIG_DIR={login}"]
+        CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        with open(CONFIG, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+            f.write("\n".join(lines) + "\n")
+    for line in CONFIG.read_text().splitlines():
+        name, found, value = line.partition("=")
+        if found and not line.startswith("#"):
+            os.environ.setdefault(name.strip(), value.strip())
+    return created
+
+
+def check_claude(binary: str) -> None:
+    """Stop with instructions if Claude Code is missing or signed out."""
+    if not shutil.which(binary):
+        raise SystemExit("Claude Code is not installed. Install it, then run model-call again:\n"
+                         "  curl -fsSL https://claude.ai/install.sh | bash")
+    status = subprocess.run([binary, "auth", "status"], capture_output=True, text=True)
+    try:
+        signed_in = json.loads(status.stdout)["loggedIn"]
+    except (ValueError, KeyError, TypeError):
+        return  # a version that reports this differently: let the first request decide
+    if not signed_in:
+        raise SystemExit("Claude Code is not signed in. Sign in, then run model-call again:\n  claude auth login")
+
+
+def start(settings: Settings, port: int, first_run: bool) -> None:
+    check_claude(settings.binary)
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind(("127.0.0.1", port))  # loopback only: nothing outside this machine can connect
+        except OSError:
+            raise SystemExit(f"Port {port} is in use. Is model-call already running? "
+                             f"To use another port: model-call --port {port + 1}") from None
+        if first_run:
+            print(f"Created your API key and settings in {CONFIG}\n")
+        print(f"  URL       http://127.0.0.1:{port}\n"
+              f"  Try it    http://127.0.0.1:{port}/docs\n"
+              f"  API key   run: model-call key\n"
+              f"  Stop      Ctrl+C\n", flush=True)
+        uvicorn.Server(uvicorn.Config(create_app(settings))).run(sockets=[listener])
+
+
+def send_test(settings: Settings, port: int) -> None:
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/query", data=json.dumps({"prompt": "Say hello in five words."}).encode(),
+        headers={"x-api-key": settings.api_key, "content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=settings.timeout) as response:
+            answer = json.load(response)
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"Failed ({e.code}): {e.read().decode(errors='replace')}") from None
+    except OSError:
+        raise SystemExit(f"Nothing is running on port {port}. Start it in another terminal: model-call") from None
+    print(f"It works. {answer['model']} says: {answer['text']}")
+
+
+def main() -> None:
+    if os.name == "nt":
+        raise SystemExit("model-call needs macOS, Linux or WSL. On Windows, install and run it inside WSL.")
+    parser = argparse.ArgumentParser(prog="model-call", description="A local API that answers with your Claude Code login.")
+    parser.add_argument("command", nargs="?", choices=("start", "key", "test"), default="start",
+                        help="start the API (default), print its key, or send it a test request")
+    parser.add_argument("--port", type=int, help="port to use instead of the one in the config file")
+    args = parser.parse_args()
+
+    first_run = load_config()
+    settings = Settings.from_env()
+    port = args.port or int(os.environ.get("MODEL_CALL_PORT", "8000"))
+    if args.command == "key":
+        print(settings.api_key)
+    elif args.command == "test":
+        send_test(settings, port)
+    else:
+        start(settings, port, first_run)

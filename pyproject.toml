@@ -1,13 +1,20 @@
 [project]
 name = "model-call"
-version = "0.1.0"
+version = "0.2.0"
 description = "A local HTTP API that answers with the Claude Code CLI"
+readme = "README.md"
 requires-python = ">=3.12"
 dependencies = ["fastapi", "uvicorn"]
+
+[project.scripts]
+model-call = "model_call.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = ["anthropic", "httpx", "openai", "pytest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]

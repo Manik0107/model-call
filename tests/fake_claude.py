@@ -48,7 +48,7 @@ if prompt == "big":
     text(answer)
 else:
     answer = json.dumps({"prompt": prompt, "system": Path("system.txt").read_text(), "argv": sys.argv[1:],
-                         "leaked": sorted(k for k in os.environ if k.startswith(("ANTHROPIC_", "CLAUDE_CALL_API")))})
+                         "leaked": sorted(k for k in os.environ if k.startswith(("ANTHROPIC_", "MODEL_CALL_API")))})
     for i in range(0, len(answer), 40):
         text(answer[i:i + 40])
 emit(type="assistant", message={"content": [{"type": "text", "text": answer}]})
