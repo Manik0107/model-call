@@ -114,6 +114,71 @@ print(reply.choices[0].message.content)
 
 **Models:** `haiku`, `sonnet`, `opus`, `fable`, or a full name such as `claude-opus-5-5`. Your Claude plan decides which ones work.
 
+## Use it in an existing project
+
+These steps work for a person or an AI coding assistant.
+
+**1. Make sure it's running.** This should say `LIVE`:
+
+```bash
+model-call status
+```
+
+**2. Add the settings to your project's `.env`.** If your project uses the Anthropic SDK:
+
+```
+ANTHROPIC_BASE_URL=http://127.0.0.1:8000
+ANTHROPIC_API_KEY=<output of model-call key>
+```
+
+If it uses the OpenAI SDK:
+
+```
+OPENAI_BASE_URL=http://127.0.0.1:8000/v1
+OPENAI_API_KEY=<output of model-call key>
+```
+
+Both SDKs read these settings themselves, so you often don't need to change any code. If your code passes its own `base_url` or `api_key`, change it there instead.
+
+**3. Check the model names.** Claude names already work. OpenAI names such as `gpt-4o` are refused, so change them to `sonnet`, `haiku` or `opus`.
+
+**4. Check the features.** If your project uses tools, it must use the Anthropic SDK. See [What works](#what-works) for the rest.
+
+**5. Run your project** and watch its requests arrive with `model-call dashboard`.
+
+Things to watch for:
+
+- **Keep these settings in the project.** Don't `export` them in your shell profile, or Claude Code itself will send its requests to model-call.
+- **Keep the key out of Git.** Make sure `.env` is in your `.gitignore`.
+- **Docker:** inside a container, `127.0.0.1` is the container, not your computer. On Linux, run the container with `--network host`. On Docker Desktop, try `http://host.docker.internal:8000`.
+
+<details>
+<summary><b>Notes for AI coding assistants</b></summary>
+
+- Ask the user to run `claude auth login` themselves; it opens a browser.
+- Don't print the key or write it anywhere except the project's ignored `.env`. If you aren't allowed to read it, ask the user to add it.
+- Check that `.env` is ignored by Git before adding the key.
+- Start `model-call` in the background, because it keeps running until it's stopped.
+- Change only the base URL, key and model names. Leave the project's other code alone.
+- Finish by sending one small request through the project, not only `model-call test`, and report the result.
+- If the project needs images, enforced JSON output, embeddings, or tools through the OpenAI SDK, tell the user that model-call doesn't support it. Don't build a workaround without asking.
+
+</details>
+
+### Keep it running in the background
+
+```bash
+nohup model-call > ~/model-call.log 2>&1 &
+```
+
+To stop it:
+
+```bash
+pkill -f 'bin/model-call$'
+```
+
+It doesn't start again by itself after a reboot.
+
 ## What works
 
 | | `/v1/query` | `/v1/messages` (Anthropic) | `/v1/chat/completions` (OpenAI) |
@@ -141,6 +206,7 @@ Settings are in `~/.config/model-call/config.env`. Restart model-call after chan
 | You see | Do this |
 |---|---|
 | `missing or wrong API key` | Send the key from `model-call key` in the `x-api-key` header |
+| `Error code: 422` | Usually a model name it doesn't know, such as `gpt-4o`. Use `sonnet`, `haiku` or `opus` |
 | `Port 8000 is in use` | It may already be running. Otherwise use `model-call --port 8001` |
 | `unknown option` | Update Claude Code: `claude update` |
 | `Claude Code is not signed in` | Run `claude auth login` |
