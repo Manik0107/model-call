@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import runner
 from .runner import ClaudeError, Result
 from .slots import Busy, Slots
+from .stats import Stats
 from .tools import reply_format
 
 Items = AsyncIterator[str | Result]
@@ -271,6 +272,7 @@ CHAT_EXAMPLES = example_per_model({"system": "You are a comedian.",
 def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="model-call")
     slots = Slots(settings.parallel)
+    stats = Stats()
 
     # Declaring the header gives /docs its Authorize button.
     key_header = APIKeyHeader(name="x-api-key", auto_error=False, description="Run `model-call key` to see it")
@@ -279,11 +281,15 @@ def create_app(settings: Settings) -> FastAPI:
         # Anthropic's SDK sends x-api-key, OpenAI's sends a bearer token.
         sent = header or request.headers.get("authorization", "").removeprefix("Bearer ")
         if not secrets.compare_digest(sent.encode(), settings.api_key.encode()):
+            stats.counts["wrong_key"] += 1
             raise ClaudeError(401, "missing or wrong API key")
 
-    def ask(prompt: str, system: str | None, model: str, effort: str | None = None, schema: dict | None = None) -> Items:
-        return runner.run(prompt, system, model, effort, schema=schema, slots=slots,
- binary=settings.binary, timeout=settings.timeout)
+    def ask(endpoint: str, asked: str, prompt: str, system: str | None, model: str,
+            effort: str | None = None, schema: dict | None = None) -> Items:
+        """Run Claude. `endpoint` and `asked` (the latest message) are what the dashboard shows."""
+        items = runner.run(prompt, system, model, effort, schema=schema, slots=slots,
+                           binary=settings.binary, timeout=settings.timeout)
+        return stats.track(items, endpoint, model, asked)
 
     @app.exception_handler(ClaudeError)
     async def claude_error(_: Request, e: ClaudeError) -> JSONResponse:
@@ -298,6 +304,10 @@ def create_app(settings: Settings) -> FastAPI:
     async def health() -> dict:
         return {"ok": True}
 
+    @app.get("/v1/stats", dependencies=[Depends(check_key)])
+    async def current_stats() -> dict:
+        return stats.snapshot()
+
     @app.get("/v1/models", dependencies=[Depends(check_key)])
     async def models() -> dict:
         return {"object": "list", "default": settings.model, "has_more": False,
@@ -307,7 +317,7 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/v1/query", dependencies=[Depends(check_key)])
     async def query(body: Annotated[Query, QUERY_EXAMPLES]):
         started = time.monotonic()
-        items = ask(body.prompt, body.system, body.model or settings.model, body.effort)
+        items = ask("query", body.prompt, body.prompt, body.system, body.model or settings.model, body.effort)
         if body.stream:
             return StreamingResponse(text_only(await after_first(items)), media_type="text/plain; charset=utf-8")
         result = await final(items)
@@ -324,7 +334,7 @@ def create_app(settings: Settings) -> FastAPI:
         if wanted := reply_format(body.extra("tools") or [], body.extra("tool_choice") or {}):
             instructions, schema = wanted
             system = f"{system or runner.DEFAULT_SYSTEM}\n\n{instructions}"
-        items = ask(prompt, system, body.model, effort, schema)
+        items = ask("messages", plain_text(body.messages[-1].content), prompt, system, body.model, effort, schema)
         if body.stream:
             return StreamingResponse(anthropic_events(await after_first(items), body.model),
                                      media_type="text/event-stream")
@@ -334,7 +344,7 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/v1/chat/completions", dependencies=[Depends(check_key)])
     async def chat_completions(body: Annotated[Chat, CHAT_EXAMPLES]):
         body.refuse("tools")
-        items = ask(*to_prompt(body), body.model)
+        items = ask("chat", plain_text(body.messages[-1].content), *to_prompt(body), body.model)
         if body.stream:
             with_usage = bool((body.extra("stream_options") or {}).get("include_usage"))
             return StreamingResponse(openai_events(await after_first(items), body.model, with_usage),

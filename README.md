@@ -56,6 +56,20 @@ model-call test
 model-call key
 ```
 
+**See whether it's running:**
+
+```bash
+model-call status
+```
+
+**Watch requests live:**
+
+```bash
+model-call dashboard
+```
+
+The dashboard shows how many requests came in, which are active, failed or done, the tokens used, and the latest requests with the start of each prompt. This is kept in memory only, so it resets when model-call restarts.
+
 You can also try it in the browser at http://127.0.0.1:8000/docs. Click **Authorize** and paste your key first.
 
 ## Call it from your code

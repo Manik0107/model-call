@@ -1,10 +1,10 @@
 [project]
 name = "model-call"
-version = "0.2.0"
+version = "0.3.0"
 description = "A local HTTP API that answers with the Claude Code CLI"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["fastapi", "uvicorn"]
+dependencies = ["fastapi", "rich", "uvicorn"]
 
 [project.scripts]
 model-call = "model_call.cli:main"

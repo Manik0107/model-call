@@ -2,21 +2,12 @@ import asyncio
 import json
 import os
 import time
-from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
+from claude_fixture import FAKE, make_client
 from model_call import runner
-from model_call.api import Settings, create_app
 from model_call.slots import Busy, Slots
-
-FAKE = str(Path(__file__).with_name("fake_claude.py"))
-KEY = {"x-api-key": "test-key"}
-
-
-def make_client(**overrides):
-    return TestClient(create_app(Settings(**{"api_key": "test-key", "binary": FAKE, **overrides})), headers=KEY)
 
 
 @pytest.fixture

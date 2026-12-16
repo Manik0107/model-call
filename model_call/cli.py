@@ -1,4 +1,4 @@
-"""The `model-call` command: start the API, show its key, or send it a test request."""
+"""The `model-call` command: start the API, watch it, show its key, or send it a test request."""
 
 import argparse
 import json
@@ -14,6 +14,7 @@ from pathlib import Path
 import uvicorn
 
 from .api import Settings, create_app
+from .dashboard import dashboard, status
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "model-call" / "config.env"
 
@@ -66,8 +67,12 @@ def start(settings: Settings, port: int, first_run: bool) -> None:
         print(f"  URL       http://127.0.0.1:{port}\n"
               f"  Try it    http://127.0.0.1:{port}/docs\n"
               f"  API key   run: model-call key\n"
+              f"  Watch it  run: model-call dashboard\n"
               f"  Stop      Ctrl+C\n", flush=True)
-        uvicorn.Server(uvicorn.Config(create_app(settings))).run(sockets=[listener])
+        try:
+            uvicorn.Server(uvicorn.Config(create_app(settings))).run(sockets=[listener])
+        except KeyboardInterrupt:  # uvicorn shuts down cleanly on Ctrl+C, then raises it again
+            print("model-call stopped.")
 
 
 def send_test(settings: Settings, port: int) -> None:
@@ -87,9 +92,17 @@ def send_test(settings: Settings, port: int) -> None:
 def main() -> None:
     if os.name == "nt":
         raise SystemExit("model-call needs macOS, Linux or WSL. On Windows, install and run it inside WSL.")
-    parser = argparse.ArgumentParser(prog="model-call", description="A local API that answers with your Claude Code login.")
-    parser.add_argument("command", nargs="?", choices=("start", "key", "test"), default="start",
-                        help="start the API (default), print its key, or send it a test request")
+    parser = argparse.ArgumentParser(
+        prog="model-call", description="A local API that answers with your Claude Code login.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="commands:\n"
+               "  start      start the API (the default)\n"
+               "  status     say whether it is running\n"
+               "  dashboard  watch requests live\n"
+               "  key        print your API key\n"
+               "  test       send a test request")
+    parser.add_argument("command", nargs="?", choices=("start", "status", "dashboard", "key", "test"), default="start",
+                        metavar="command", help="what to do, see below")
     parser.add_argument("--port", type=int, help="port to use instead of the one in the config file")
     args = parser.parse_args()
 
@@ -100,5 +113,9 @@ def main() -> None:
         print(settings.api_key)
     elif args.command == "test":
         send_test(settings, port)
+    elif args.command == "status":
+        status(port, settings.api_key)
+    elif args.command == "dashboard":
+        dashboard(port, settings.api_key)
     else:
         start(settings, port, first_run)
