@@ -179,6 +179,68 @@ pkill -f 'bin/model-call$'
 
 It doesn't start again by itself after a reboot.
 
+## Use it from another device
+
+[ngrok](https://ngrok.com) gives model-call a public `https://` address, so you can reach it from your phone, another laptop or a server.
+
+> **This puts model-call on the internet.** Anyone with your URL and key can use your Claude plan, so don't share them. Other people should install model-call and use their own login. On a work computer, check that your company allows it.
+
+**Step 1. Set up ngrok (only once).** Create a free account at https://ngrok.com, then [install ngrok](https://ngrok.com/download). Copy your token from https://dashboard.ngrok.com/get-started/your-authtoken and run:
+
+```bash
+ngrok config add-authtoken YOUR_TOKEN
+```
+
+**Step 2. Start model-call** in one terminal:
+
+```bash
+model-call
+```
+
+**Step 3. Start ngrok** in a second terminal:
+
+```bash
+ngrok http 8000
+```
+
+**Step 4. Copy your URL.** It's the `https://` address on the `Forwarding` line:
+
+```
+Forwarding   https://abcd-1234.ngrok-free.app -> http://localhost:8000
+```
+
+**Step 5. Get your API key** in a third terminal:
+
+```bash
+model-call key
+```
+
+**Step 6. Test it from the other device,** using your own URL and key:
+
+```bash
+curl https://abcd-1234.ngrok-free.app/v1/query \
+  -H "x-api-key: YOUR_KEY" \
+  -H "content-type: application/json" \
+  -d '{"prompt": "Say hello"}'
+```
+
+**Step 7. Put the URL and key in your app:**
+
+| Your app uses | Base URL |
+|---|---|
+| HTTP | `https://abcd-1234.ngrok-free.app/v1/query` |
+| Anthropic SDK | `https://abcd-1234.ngrok-free.app` |
+| OpenAI SDK | `https://abcd-1234.ngrok-free.app/v1` |
+
+**Step 8. Close it when you're done.** Press Ctrl+C in the ngrok terminal. The public address stops working straight away.
+
+**Good to know**
+
+- Your computer must stay on and awake, with both model-call and ngrok running.
+- If your URL changes each time, look for a fixed domain at https://dashboard.ngrok.com/domains and start ngrok with `ngrok http 8000 --url https://YOUR_DOMAIN`.
+- Watch `model-call dashboard`. If **Wrong key** keeps rising, someone may be trying to get in, so close ngrok.
+- If your key leaks, delete `~/.config/model-call/config.env` and restart model-call to get a new one. This also resets your other settings.
+
 ## What works
 
 | | `/v1/query` | `/v1/messages` (Anthropic) | `/v1/chat/completions` (OpenAI) |
