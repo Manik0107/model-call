@@ -2,8 +2,13 @@
 
 A small API on your own computer that answers with your Claude Code login. Your apps can call it over HTTP, or with the Anthropic and OpenAI SDKs.
 
-```
-your app ──► model-call (127.0.0.1:8000) ──► Claude Code ──► Claude
+```mermaid
+flowchart LR
+    subgraph computer["Your computer"]
+        app["Your app"] -->|"HTTP + API key"| api["model-call<br/>127.0.0.1:8000"]
+        api --> cli["Claude Code<br/>your login"]
+    end
+    cli --> claude["Claude"]
 ```
 
 ## Install
