@@ -1,20 +1,23 @@
-"""The `model-call` command: start the API, watch it, show its key, or send it a test request."""
+"""The `model-call` command: start or stop the API, watch it, show its key, or send it a test request."""
 
 import argparse
 import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 import uvicorn
 
+from . import ngrok
 from .api import Settings, create_app
-from .dashboard import dashboard, status
+from .dashboard import NotRunning, Unavailable, dashboard, fetch, status
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "model-call" / "config.env"
 
@@ -68,11 +71,59 @@ def start(settings: Settings, port: int, first_run: bool) -> None:
               f"  Try it    http://127.0.0.1:{port}/docs\n"
               f"  API key   run: model-call key\n"
               f"  Watch it  run: model-call dashboard\n"
-              f"  Stop      Ctrl+C\n", flush=True)
+              f"  Stop      Ctrl+C, or run: model-call stop\n", flush=True)
         try:
             uvicorn.Server(uvicorn.Config(create_app(settings))).run(sockets=[listener])
         except KeyboardInterrupt:  # uvicorn shuts down cleanly on Ctrl+C, then raises it again
-            print("model-call stopped.")
+            pass
+        # Started in the background, the shell makes it ignore Ctrl+C, so uvicorn returns instead of raising.
+        print("model-call stopped.")
+
+
+def listening(port: int) -> bool:
+    with socket.socket() as probe:
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def stop_server(port: int, key: str) -> str:
+    """Stop the model-call on `port` as Ctrl+C would. Returns what happened."""
+    try:
+        pid = fetch(port, key).get("pid")
+    except NotRunning:
+        return f"model-call was not running on port {port}."
+    except Unavailable as e:
+        raise SystemExit(f"Could not stop model-call. {e}") from None
+    if pid is None:
+        raise SystemExit("This model-call is an older version that can't be stopped this way.\n"
+                         "  pkill -f 'bin/model-call'")
+    # The first Ctrl+C lets running requests finish; a second one makes uvicorn quit without waiting.
+    for wait in (15, 5):
+        os.kill(pid, signal.SIGINT)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not listening(port):
+                return f"Stopped model-call on port {port}."
+            time.sleep(0.2)
+    raise SystemExit(f"model-call (process {pid}) did not stop. Run: kill {pid}")
+
+
+def stop(settings: Settings, port: int) -> None:
+    # The public address first, so nothing outside can reach the server while it shuts down.
+    closed, still_open = ngrok.close(port)
+    for tunnel in closed:
+        print(f"Closed ngrok: {tunnel.public_url} no longer works.")
+    if still_open:
+        print(f"Could not close ngrok at {', '.join(t.public_url for t in still_open)}. Press Ctrl+C where it runs.")
+    print(stop_server(port, settings.api_key))
+    if still_open:
+        raise SystemExit(1)
+
+
+def show_status(settings: Settings, port: int) -> None:
+    live = status(port, settings.api_key)
+    print(ngrok.describe(port, live))
+    if not live:
+        raise SystemExit(1)
 
 
 def send_test(settings: Settings, port: int) -> None:
@@ -97,11 +148,13 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="commands:\n"
                "  start      start the API (the default)\n"
-               "  status     say whether it is running\n"
+               "  stop       stop the API and close its ngrok address\n"
+               "  status     say whether the API and ngrok are running\n"
                "  dashboard  watch requests live\n"
                "  key        print your API key\n"
                "  test       send a test request")
-    parser.add_argument("command", nargs="?", choices=("start", "status", "dashboard", "key", "test"), default="start",
+    parser.add_argument("command", nargs="?", choices=("start", "stop", "status", "dashboard", "key", "test"),
+                        default="start",
                         metavar="command", help="what to do, see below")
     parser.add_argument("--port", type=int, help="port to use instead of the one in the config file")
     args = parser.parse_args()
@@ -113,8 +166,10 @@ def main() -> None:
         print(settings.api_key)
     elif args.command == "test":
         send_test(settings, port)
+    elif args.command == "stop":
+        stop(settings, port)
     elif args.command == "status":
-        status(port, settings.api_key)
+        show_status(settings, port)
     elif args.command == "dashboard":
         dashboard(port, settings.api_key)
     else:

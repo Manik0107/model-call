@@ -20,6 +20,10 @@ class Unavailable(Exception):
     """There are no stats to show; the message says why and what to do."""
 
 
+class NotRunning(Unavailable):
+    """Nothing is listening on the port."""
+
+
 def fetch(port: int, key: str) -> dict:
     request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/stats", headers={"x-api-key": key})
     try:
@@ -32,7 +36,7 @@ def fetch(port: int, key: str) -> dict:
     except (ValueError, http.client.HTTPException):
         raise Unavailable(f"Port {port} is used by another app.") from None
     except OSError:
-        raise Unavailable(f"Nothing is running on port {port}. Start it in another terminal: model-call") from None
+        raise NotRunning(f"Nothing is running on port {port}. Start it in another terminal: model-call") from None
 
 
 def duration(seconds: float) -> str:
@@ -40,13 +44,16 @@ def duration(seconds: float) -> str:
     return f"{hours}h {minutes % 60}m" if hours else f"{minutes}m {int(seconds % 60)}s"
 
 
-def status(port: int, key: str) -> None:
+def status(port: int, key: str) -> bool:
+    """Print one line about the server. Returns whether it is live."""
     try:
         stats = fetch(port, key)
     except Unavailable as e:
-        raise SystemExit(f"NOT LIVE. {e}") from None
-    print(f"LIVE at http://127.0.0.1:{port} for {duration(stats['uptime'])}. "
+        print(f"model-call NOT LIVE. {e}")
+        return False
+    print(f"model-call LIVE at http://127.0.0.1:{port} for {duration(stats['uptime'])}. "
           f"{stats['total']} requests, {stats['active']} active, {stats['failed']} failed.")
+    return True
 
 
 def render(stats: dict, port: int, rows: int) -> RenderableType:

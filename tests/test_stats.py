@@ -78,11 +78,11 @@ def live_port():
 
 
 def test_status(live_port, capsys):
-    dashboard.status(live_port, KEY)
-    assert capsys.readouterr().out.startswith(f"LIVE at http://127.0.0.1:{live_port}")
-    with pytest.raises(SystemExit, match="different API key"):
-        dashboard.status(live_port, "wrong")
+    assert dashboard.status(live_port, KEY) is True
+    assert capsys.readouterr().out.startswith(f"model-call LIVE at http://127.0.0.1:{live_port}")
+    assert dashboard.status(live_port, "wrong") is False
+    assert "different API key" in capsys.readouterr().out
     with socket.create_server(("127.0.0.1", 0)) as listener:
         free = listener.getsockname()[1]
-    with pytest.raises(SystemExit, match="NOT LIVE. Nothing is running"):
-        dashboard.status(free, KEY)
+    assert dashboard.status(free, KEY) is False
+    assert "model-call NOT LIVE. Nothing is running" in capsys.readouterr().out

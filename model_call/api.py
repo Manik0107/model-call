@@ -306,7 +306,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/v1/stats", dependencies=[Depends(check_key)])
     async def current_stats() -> dict:
-        return stats.snapshot()
+        return {**stats.snapshot(), "pid": os.getpid()}  # so `model-call stop` knows which process to stop
 
     @app.get("/v1/models", dependencies=[Depends(check_key)])
     async def models() -> dict:
