@@ -66,5 +66,14 @@ def test_close_leaves_other_tunnels_alone(agent, monkeypatch):
     assert [t.name for t in ngrok.tunnels()] == ["other"]
 
 
+def test_ngrok_is_quit_only_when_it_serves_nothing_else():
+    ours = ngrok.Tunnel("ours", "https://ours.ngrok-free.dev", 8000, "http://127.0.0.1:4040")
+    mine_too = ngrok.Tunnel("ours-2", "https://ours-2.ngrok-free.dev", 8000, "http://127.0.0.1:4041")
+    other = ngrok.Tunnel("other", "https://other.ngrok-free.dev", 3000, "http://127.0.0.1:4041")
+    assert ngrok.should_quit_ngrok([ours, mine_too], [ours, mine_too])
+    assert not ngrok.should_quit_ngrok([ours, other], [ours])
+    assert not ngrok.should_quit_ngrok([ours, mine_too, other], [ours, mine_too])
+
+
 def test_close_with_nothing_open(agent):
     assert ngrok.close(8000) == ([], [])

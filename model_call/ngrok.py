@@ -61,7 +61,8 @@ def describe(port: int, server_live: bool) -> str:
 
 def should_quit_ngrok(everything: list[Tunnel], ours: list[Tunnel]) -> bool:
     """Whether to quit the ngrok program itself, rather than only closing model-call's tunnels in it."""
-    # TODO(human)
+    # pkill stops every ngrok on this computer, so quit only when model-call is all that any of them serve.
+    return all(tunnel in ours for tunnel in everything)
 
 
 def close(port: int) -> tuple[list[Tunnel], list[Tunnel]]:
